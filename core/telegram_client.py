@@ -1062,6 +1062,8 @@ async def scrape_group_members(
                         break
                     count_scanned += 1
                     await _collect_msg_reactions(msg)
+                    if admin_blocked and not users_map:
+                        break
                     if progress_callback and count_scanned % 15 == 0:
                         await progress_callback(len(users_map), count_scanned)
         except errors.FloodWaitError as e:
@@ -1072,7 +1074,32 @@ async def scrape_group_members(
                 raise Exception(f"Lỗi khi quét người thả cảm xúc: {str(e)}")
 
         if not users_map and admin_blocked:
-            raise Exception("Nhóm/Kênh này ẩn danh sách người thả cảm xúc (chỉ Admin mới xem được).")
+            # Nếu là Channel có nhóm thảo luận (linked_chat_id), thử chuyển sang quét nhóm thảo luận
+            linked_entity = None
+            try:
+                from telethon.tl.functions.channels import GetFullChannelRequest
+                full = await client(GetFullChannelRequest(entity))
+                linked_id = getattr(full.full_chat, "linked_chat_id", None)
+                if linked_id:
+                    linked_entity = await client.get_entity(linked_id)
+            except Exception:
+                linked_entity = None
+
+            if linked_entity:
+                admin_blocked = False
+                input_peer = await client.get_input_entity(linked_entity)
+                async for msg in client.iter_messages(linked_entity, limit=scan_limit):
+                    if _scrape_cancel_requested:
+                        break
+                    count_scanned += 1
+                    await _collect_msg_reactions(msg)
+                    if admin_blocked and not users_map:
+                        break
+                    if progress_callback and count_scanned % 15 == 0:
+                        await progress_callback(len(users_map), count_scanned)
+
+        if not users_map and admin_blocked:
+            raise Exception("Kênh này ẩn danh sách người thả cảm xúc (chỉ Admin kênh mới xem được, hãy nhập link Nhóm chat/Nhóm thảo luận).")
 
         for uid, (user, full_name, status_str) in users_map.items():
             cnt = user_react_counts.get(uid, 1)

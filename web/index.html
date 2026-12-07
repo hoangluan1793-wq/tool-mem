@@ -1830,7 +1830,11 @@
                         btnStart.classList.remove('hidden');
                         btnStart.disabled = false;
                     }
-                    if (state.error) showToast('Lỗi: ' + state.error, 'error');
+                    if (state.error) {
+                        showToast('Lỗi: ' + state.error, 'error');
+                        const tbody = document.getElementById('members-table-body');
+                        if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="py-8 text-center text-red-400 text-xs">${escapeHtml(state.error)}</td></tr>`;
+                    }
                     else {
                         showToast(`Đã quét thành công ${state.matched} thành viên!`, 'success');
                         loadScrapeHistoryStats();

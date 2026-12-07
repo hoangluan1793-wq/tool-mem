@@ -861,6 +861,16 @@ async def _fetch_exclude_member_ids(client, exclude_entity):
     return ids
 
 
+def _parse_post_link(source_group):
+    s = (source_group or "").strip().split("?")[0].rstrip("/")
+    m_priv = re.match(r'^https?://t\.me/c/(\d+)/(?:\d+/)?(\d+)$', s, re.IGNORECASE)
+    if m_priv:
+        return f"-100{m_priv.group(1)}", int(m_priv.group(2))
+    m_pub = re.match(r'^https?://t\.me/([A-Za-z0-9_]+)/(?:\d+/)?(\d+)$', s, re.IGNORECASE)
+    if m_pub and m_pub.group(1).lower() not in ("c", "joinchat"):
+        return m_pub.group(1), int(m_pub.group(2))
+    return source_group, None
+
 async def scrape_group_members(
     source_group,
     filter_days=None,
@@ -883,7 +893,8 @@ async def scrape_group_members(
     if not await client.is_user_authorized():
         raise Exception("Telegram chưa đăng nhập")
 
-    entity = await _resolve_group_entity(client, source_group, join_invite=True)
+    group_ref, target_msg_id = _parse_post_link(source_group)
+    entity = await _resolve_group_entity(client, group_ref, join_invite=True)
     source_group_id = str(entity.id)
 
     excluded_ids = set()
@@ -979,6 +990,101 @@ async def scrape_group_members(
 
         # Sắp xếp người nhắn nhiều tin nhất lên đầu (những người tương tác tích cực nhất)
         members.sort(key=lambda x: user_msg_counts.get(x["id"], 0), reverse=True)
+    elif scrape_mode == "reactions":
+        # CHẾ ĐỘ QUÉT NGƯỜI THẢ CẢM XÚC (REACTIONS) TRONG NHÓM HOẶC 1 BÀI VIẾT CỤ THỂ
+        from telethon.tl.functions.messages import GetMessageReactionsListRequest
+        user_react_counts = {}
+        users_map = {}
+        rejected_uids = set()
+        input_peer = await client.get_input_entity(entity)
+        scan_limit = msg_limit if (msg_limit is not None and msg_limit > 0) else None
+        admin_blocked = False
+
+        async def _collect_msg_reactions(msg_obj):
+            nonlocal admin_blocked
+            if not msg_obj or not getattr(msg_obj, "reactions", None) or not getattr(msg_obj.reactions, "results", None):
+                return
+            offset = None
+            while not _scrape_cancel_requested:
+                try:
+                    res = await client(GetMessageReactionsListRequest(
+                        peer=input_peer,
+                        id=msg_obj.id,
+                        limit=100,
+                        offset=offset
+                    ))
+                except errors.FloodWaitError as e:
+                    if e.seconds <= 15:
+                        await asyncio.sleep(e.seconds + 1)
+                        continue
+                    raise
+                except (errors.ChatAdminRequiredError, errors.BroadcastForbiddenError):
+                    admin_blocked = True
+                    return
+                except Exception:
+                    return
+
+                local_users = {u.id: u for u in getattr(res, "users", []) if isinstance(u, User)}
+                for r in getattr(res, "reactions", []):
+                    uid = getattr(getattr(r, "peer_id", None), "user_id", None)
+                    if not uid or uid in excluded_ids or uid in rejected_uids:
+                        continue
+                    if uid in users_map:
+                        user_react_counts[uid] = user_react_counts.get(uid, 0) + 1
+                        continue
+                    u = local_users.get(uid)
+                    if not u or u.bot or u.deleted:
+                        rejected_uids.add(uid)
+                        continue
+                    first = u.first_name or ""
+                    last = u.last_name or ""
+                    full_name = f"{first} {last}".strip() or "Người dùng ẩn danh"
+                    is_valid, status_str = check_member_status(u, filter_days=filter_days, only_online=only_online)
+                    if not is_valid or not _matches_name_filter(full_name, name_filter):
+                        rejected_uids.add(uid)
+                        continue
+                    user_react_counts[uid] = 1
+                    users_map[uid] = (u, full_name, status_str)
+
+                next_off = getattr(res, "next_offset", None)
+                if not next_off:
+                    break
+                offset = next_off
+
+        try:
+            if target_msg_id:
+                msg_obj = await client.get_messages(entity, ids=target_msg_id)
+                count_scanned = 1
+                await _collect_msg_reactions(msg_obj)
+            else:
+                async for msg in client.iter_messages(entity, limit=scan_limit):
+                    if _scrape_cancel_requested:
+                        break
+                    count_scanned += 1
+                    await _collect_msg_reactions(msg)
+                    if progress_callback and count_scanned % 15 == 0:
+                        await progress_callback(len(users_map), count_scanned)
+        except errors.FloodWaitError as e:
+            if not users_map:
+                raise Exception(f"Telegram yêu cầu giãn cách tạm thời. Vui lòng thử lại sau {e.seconds} giây.")
+        except Exception as e:
+            if not users_map:
+                raise Exception(f"Lỗi khi quét người thả cảm xúc: {str(e)}")
+
+        if not users_map and admin_blocked:
+            raise Exception("Nhóm/Kênh này ẩn danh sách người thả cảm xúc (chỉ Admin mới xem được).")
+
+        for uid, (user, full_name, status_str) in users_map.items():
+            cnt = user_react_counts.get(uid, 1)
+            members.append({
+                "id": user.id,
+                "full_name": full_name,
+                "username": user.username or "",
+                "phone": user.phone or "",
+                "status": f"{status_str} (Đã thả {cnt} cảm xúc)",
+                "profile_link": f"tg://user?id={user.id}"
+            })
+        members.sort(key=lambda x: user_react_counts.get(x["id"], 0), reverse=True)
     else:
         # CHẾ ĐỘ CÀO DANH SÁCH THÀNH VIÊN TRỰC TIẾP (Nhóm mở thành viên)
         try:

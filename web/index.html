@@ -487,6 +487,7 @@
                         <select id="scrape-mode" onchange="onScrapeModeChange(this.value)" class="w-full bg-black/40 border border-borderglass rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonpurple">
                             <option value="members">Danh sách thành viên</option>
                             <option value="messages">Lịch sử tin nhắn</option>
+                            <option value="reactions">Người thả cảm xúc (React)</option>
                         </select>
                     </div>
                     <div id="scrape-msg-limit-box" class="hidden">
@@ -1702,7 +1703,7 @@
         function onScrapeModeChange(mode) {
             const box = document.getElementById('scrape-msg-limit-box');
             if (box) {
-                if (mode === 'messages') {
+                if (mode === 'messages' || mode === 'reactions') {
                     box.classList.remove('hidden');
                 } else {
                     box.classList.add('hidden');
@@ -1758,7 +1759,7 @@
 
             const scrapeMode = document.getElementById('scrape-mode') ? document.getElementById('scrape-mode').value : 'members';
             payload.scrape_mode = scrapeMode;
-            if (scrapeMode === 'messages') {
+            if (scrapeMode === 'messages' || scrapeMode === 'reactions') {
                 const limit = document.getElementById('scrape-msg-limit') ? document.getElementById('scrape-msg-limit').value : '1000';
                 payload.msg_limit = limit === 'all' ? null : (parseInt(limit, 10) || 1000);
             }
